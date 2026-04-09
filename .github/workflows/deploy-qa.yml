@@ -1,0 +1,229 @@
+# =============================================================================
+# Kainos DEF — CI/CD Pipeline
+# =============================================================================
+# Triggers:
+#   push to main   → quality-gate → deploy-qa
+#   pull_request   → quality-gate only (fast feedback; deploy-qa is skipped)
+#
+# QA Promotion Controls (required by business):
+#   ① quality-gate MUST pass before deploy-qa can run (jobs.needs dependency)
+#   ② deploy-qa only fires on push to main (if: github.event_name == 'push')
+#   ③ environment: qa — requires Environment Protection Rules in GitHub Settings
+#      (Go to: Settings → Environments → qa → add required reviewers if needed)
+#   ④ Branch protection (cannot be enforced in YAML — configure in GitHub UI):
+#      Settings → Branches → main → Require status checks: quality-gate
+#      Settings → Branches → main → Do not allow bypassing above settings
+#      Settings → Branches → main → Restrict who can push (no direct pushes)
+#
+# GitHub Secrets required (Settings → Secrets and variables → Actions):
+#   AWS_ACCESS_KEY_ID      — IAM access key for the GitHub Actions deploy user
+#   AWS_SECRET_ACCESS_KEY  — IAM secret key for the GitHub Actions deploy user
+#
+# Optional Secrets:
+#   CUSTOM_DOMAIN    — custom CloudFront domain (e.g. def-qa.kainos.com)
+#   CERTIFICATE_ARN  — ACM cert ARN in us-east-1 for the custom domain
+#   SEED_DATABASE    — set to 'true' to seed DynamoDB on next deploy
+# =============================================================================
+
+name: Deploy to QA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Prevent concurrent deployments — queue them instead of running in parallel.
+concurrency:
+  group: deploy-qa-${{ github.ref }}
+  cancel-in-progress: false
+
+# ── Job 1: Quality Gate ───────────────────────────────────────────────────────
+jobs:
+  quality-gate:
+    name: Quality Gate (lint · typecheck · tests)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository at ${{ github.sha }}
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (from .nvmrc)
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Lint (ESLint — 0 warnings permitted)
+        run: npm run lint
+
+      - name: Type check (tsc --noEmit)
+        run: npx tsc --noEmit
+
+      - name: Run tests with coverage (80% threshold)
+        run: npm run test:coverage
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report-${{ github.sha }}
+          path: coverage/
+          retention-days: 14
+
+  # ── Job 2: Deploy to QA ──────────────────────────────────────────────────────
+  deploy-qa:
+    name: Deploy QA (CDK + S3 + CloudFront)
+    runs-on: ubuntu-latest
+    needs: quality-gate
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Checkout repository at ${{ github.sha }}
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (from .nvmrc)
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: eu-west-2
+
+      - name: Validate AWS credentials (sts get-caller-identity)
+        run: |
+          echo "Key ID prefix (first 4 chars): ${AWS_ACCESS_KEY_ID:0:4}"
+          echo "Key ID length: ${#AWS_ACCESS_KEY_ID}"
+          echo "Running sts get-caller-identity..."
+          aws sts get-caller-identity
+
+      - name: Resolve CDK_DEFAULT_ACCOUNT from IAM credentials
+        run: echo "CDK_DEFAULT_ACCOUNT=$(aws sts get-caller-identity --query Account --output text)" >> $GITHUB_ENV
+
+      - name: Install root dependencies (npm ci)
+        run: npm ci
+
+      - name: Install CDK dependencies
+        working-directory: infra/cdk
+        run: npm ci
+
+      - name: Install Lambda function dependencies
+        working-directory: infra/cdk/functions/api-handler
+        run: npm ci
+
+      - name: Bootstrap CDK toolkit (eu-west-2)
+        working-directory: infra/cdk
+        run: npx cdk bootstrap aws://${{ env.CDK_DEFAULT_ACCOUNT }}/eu-west-2
+
+      - name: CDK Synth (validate CloudFormation template)
+        working-directory: infra/cdk
+        run: npx cdk synth DefStack
+
+      - name: CDK Deploy DefStack
+        working-directory: infra/cdk
+        env:
+          CUSTOM_DOMAIN:   ${{ secrets.CUSTOM_DOMAIN }}
+          CERTIFICATE_ARN: ${{ secrets.CERTIFICATE_ARN }}
+        run: |
+          npx cdk deploy DefStack \
+            --require-approval never \
+            --outputs-file ../../cdk-outputs.json
+
+      - name: Extract CDK stack outputs (via CloudFormation exportName)
+        run: |
+          STACK="DefStack"
+          REGION="eu-west-2"
+
+          FRONTEND_URL=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK" --region "$REGION" \
+            --query 'Stacks[0].Outputs[?ExportName==`DefFrontendUrl`].OutputValue' \
+            --output text)
+
+          FRONTEND_BUCKET=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK" --region "$REGION" \
+            --query 'Stacks[0].Outputs[?ExportName==`DefFrontendBucketName`].OutputValue' \
+            --output text)
+
+          CF_DISTRIBUTION_ID=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK" --region "$REGION" \
+            --query 'Stacks[0].Outputs[?ExportName==`DefCFDistributionId`].OutputValue' \
+            --output text)
+
+          API_URL=$(aws cloudformation describe-stacks \
+            --stack-name "$STACK" --region "$REGION" \
+            --query 'Stacks[0].Outputs[?ExportName==`DefApiUrl`].OutputValue' \
+            --output text)
+
+          echo "FRONTEND_BUCKET=${FRONTEND_BUCKET}" >> $GITHUB_ENV
+          echo "CF_DISTRIBUTION_ID=${CF_DISTRIBUTION_ID}" >> $GITHUB_ENV
+          echo "FRONTEND_URL=${FRONTEND_URL}" >> $GITHUB_ENV
+          echo "API_URL=${API_URL}" >> $GITHUB_ENV
+
+          echo "✅ Stack outputs extracted:"
+          echo "  Frontend URL:    ${FRONTEND_URL}"
+          echo "  S3 Bucket:       ${FRONTEND_BUCKET}"
+          echo "  CF Distribution: ${CF_DISTRIBUTION_ID}"
+          echo "  API URL:         ${API_URL}"
+
+      - name: Build frontend (Vite production bundle with live API URL)
+        run: VITE_API_BASE_URL="${{ env.API_URL }}" npm run build
+
+      - name: Deploy frontend to S3
+        run: |
+          # Upload content-hashed JS/CSS/assets with long-term cache
+          aws s3 sync dist/ s3://${{ env.FRONTEND_BUCKET }} \
+            --delete \
+            --exclude "index.html" \
+            --cache-control "public, max-age=31536000, immutable"
+          # Upload index.html with no-cache (forces browser to fetch latest on every load)
+          aws s3 cp dist/index.html s3://${{ env.FRONTEND_BUCKET }}/index.html \
+            --cache-control "no-cache, no-store, must-revalidate"
+
+      - name: Invalidate CloudFront cache
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id ${{ env.CF_DISTRIBUTION_ID }} \
+            --paths "/index.html" "/*.js" "/*.css"
+
+      - name: Seed DynamoDB with initial dataset
+        env:
+          SEED_DATABASE: ${{ secrets.SEED_DATABASE }}
+          AWS_REGION: eu-west-2
+        run: |
+          if [ "$SEED_DATABASE" != "true" ]; then
+            echo "Skipping seed — set SEED_DATABASE=true in GitHub Secrets to seed on next deploy"
+            exit 0
+          fi
+          echo "SEED_DATABASE=true detected — seeding def-qa-table..."
+          TABLE=$(aws cloudformation describe-stacks \
+            --stack-name DefStack --region eu-west-2 \
+            --query 'Stacks[0].Outputs[?ExportName==`DefTableName`].OutputValue' \
+            --output text)
+          echo "Target table: ${TABLE}"
+          cd infra/cdk/seed
+          npm install --silent
+          node seed.js --table "$TABLE"
+          echo "✅ Seed records loaded into ${TABLE}"
+
+      - name: Output deployment URLs
+        run: |
+          echo "## ✅ DEF QA Deployment Complete" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Resource | URL |" >> $GITHUB_STEP_SUMMARY
+          echo "|----------|-----|" >> $GITHUB_STEP_SUMMARY
+          echo "| **Frontend** | ${{ env.FRONTEND_URL }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **API (QA stage)** | ${{ env.API_URL }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **S3 Bucket** | ${{ env.FRONTEND_BUCKET }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| **CF Distribution** | ${{ env.CF_DISTRIBUTION_ID }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Commit:** \`${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Triggered by:** ${{ github.actor }}" >> $GITHUB_STEP_SUMMARY

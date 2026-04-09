@@ -1,0 +1,11 @@
+{
+  "name": "def-api-handler",
+  "version": "1.0.0",
+  "description": "Kainos DEF Lambda API handler — placeholder stub",
+  "main": "index.js",
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.0.0",
+    "@aws-sdk/lib-dynamodb": "^3.0.0",
+    "@aws-sdk/util-dynamodb": "^3.0.0"
+  }
+}

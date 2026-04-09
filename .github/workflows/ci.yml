@@ -1,0 +1,52 @@
+# =============================================================================
+# Kainos DEF — CI Pipeline (Pull Request quality gate)
+# =============================================================================
+# Runs on ALL pull requests to main.
+# Blocks merge if lint, type-check, or tests fail.
+# Does NOT deploy — deployment happens via deploy-qa.yml on push to main.
+# =============================================================================
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: Quality Gate (lint · typecheck · tests)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository at ${{ github.sha }}
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (from .nvmrc)
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Lint (ESLint — 0 warnings permitted)
+        run: npm run lint
+
+      - name: Type check (tsc --noEmit)
+        run: npx tsc --noEmit
+
+      - name: Run tests with coverage (80% threshold)
+        run: npm run test:coverage
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report-${{ github.sha }}
+          path: coverage/
+          retention-days: 14

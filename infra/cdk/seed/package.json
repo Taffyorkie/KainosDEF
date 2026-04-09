@@ -1,0 +1,14 @@
+{
+  "name": "def-seed",
+  "version": "1.0.0",
+  "description": "DynamoDB seed script for def-qa-table prototype dataset",
+  "main": "seed.js",
+  "scripts": {
+    "seed": "node seed.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.0.0",
+    "@aws-sdk/lib-dynamodb": "^3.0.0",
+    "@aws-sdk/util-dynamodb": "^3.0.0"
+  }
+}

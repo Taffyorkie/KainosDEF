@@ -1,0 +1,48 @@
+[
+  {
+    "PK": "PROJECT#hmrc-mtd",
+    "SK": "METADATA",
+    "GSI1PK": "ENTITY_TYPE#PROJECT",
+    "GSI1SK": "hmrc-mtd",
+    "projectId": "hmrc-mtd",
+    "name": "HMRC MTD Platform",
+    "client": "HMRC",
+    "sector": "government",
+    "accountManager": "Sarah Collins",
+    "deliveryManager": "Tom Bradley",
+    "status": "active",
+    "ragStatus": "amber",
+    "startDate": "2024-04-01",
+    "contractEndDate": "2026-03-31",
+    "description": "Making Tax Digital platform modernisation for HMRC",
+    "createdAt": "2024-04-01T09:00:00Z",
+    "updatedAt": "2026-04-01T09:00:00Z"
+  },
+  {
+    "PK": "PROJECT#dwp-uc",
+    "SK": "METADATA",
+    "GSI1PK": "ENTITY_TYPE#PROJECT",
+    "GSI1SK": "dwp-uc",
+    "projectId": "dwp-uc",
+    "name": "DWP Universal Credit Digital",
+    "client": "DWP",
+    "sector": "government",
+    "accountManager": "James Reid",
+    "deliveryManager": "Claire Morton",
+    "status": "active",
+    "ragStatus": "green",
+    "startDate": "2023-10-01",
+    "contractEndDate": "2025-09-30",
+    "description": "Universal Credit digital service enhancements and support",
+    "createdAt": "2023-10-01T09:00:00Z",
+    "updatedAt": "2026-04-01T09:00:00Z"
+  },
+  {
+    "PK": "CONFIG#APP",
+    "SK": "METADATA",
+    "appName": "Kainos Delivery Excellence Framework",
+    "version": "0.1.0",
+    "environment": "qa",
+    "createdAt": "2026-04-01T09:00:00Z"
+  }
+]
